@@ -74,7 +74,6 @@ Sends each request to the first N healthy nodes of an extended preference list. 
 Each version carries a vector clock. Versions that another version descends from are dropped; concurrent siblings are kept. Clocks are truncated past 10 entries.
 - **Replication & consistency:** Tracks causality so no update is lost. Deletes are tombstones kept until every replica has them.
 - **Fault tolerance:** Divergence caused by failures is detected and returned, not hidden.
-- **Other:** Truncation bounds metadata but can create false conflicts.
 
 | SLI | SLO |
 |---|---|
