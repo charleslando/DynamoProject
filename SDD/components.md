@@ -114,7 +114,6 @@ Each replica keeps one Merkle tree per partition. Replicas compare trees and tra
 Admins add and remove nodes explicitly. Each node gossips with a random peer every second. Seed nodes prevent split rings.
 - **Replication & consistency:** Membership is itself eventually consistent. A down node stays in the ring until an admin removes it.
 - **Fault tolerance:** No central server. Gossip converges in O(log n) rounds.
-- **Other:** Gossip messages are authenticated. Payloads are deltas.
 
 | SLI | SLO |
 |---|---|
