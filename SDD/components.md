@@ -64,7 +64,6 @@ Hashing places keys on a ring with Q equal partitions. Each node owns T partitio
 Sends each request to the first N healthy nodes of an extended preference list. A healthy fallback node stands in for a down one (sloppy quorum).
 - **Replication & consistency:** `R + W > N` gives overlapping quorums only when nothing fails. Under failure the result is eventual consistency.
 - **Fault tolerance:** Writes survive N − W replica failures and reads survive N − R.
-- **Other:** Latency is the W-th fastest reply, which hides one slow replica.
 
 | SLI | SLO |
 |---|---|
