@@ -1,6 +1,6 @@
 <mxfile host="app.diagrams.net">
   <diagram id="dynamo-arch" name="Dynamo Architecture">
-    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1200" pageHeight="900" math="0" shadow="0">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1200" pageHeight="1000" math="0" shadow="0">
       <root>
         <mxCell id="0"/>
         <mxCell id="1" parent="0"/>
@@ -108,10 +108,10 @@
         <mxCell id="c14" value="C14 Messaging / transport (async, non-blocking; mTLS)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#ffffff;" vertex="1" parent="node">
           <mxGeometry x="20" y="460" width="480" height="40" as="geometry"/>
         </mxCell>
-        <mxCell id="agent" value="Metrics / health endpoint (feeds C16; instrumentation designed in Step 1.3)" style="rounded=0;whiteSpace=wrap;html=1;dashed=1;fillColor=#ffffff;" vertex="1" parent="node">
+        <mxCell id="adminapi" value="Admin API endpoint (receives C15 commands)" style="rounded=0;whiteSpace=wrap;html=1;dashed=1;fillColor=#ffffff;" vertex="1" parent="node">
           <mxGeometry x="20" y="515" width="480" height="40" as="geometry"/>
         </mxCell>
-        <mxCell id="adminapi" value="Admin API endpoint (receives C15 commands)" style="rounded=0;whiteSpace=wrap;html=1;dashed=1;fillColor=#ffffff;" vertex="1" parent="node">
+        <mxCell id="agent" value="OpenTelemetry SDK (metrics · traces · logs)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="node">
           <mxGeometry x="20" y="570" width="480" height="40" as="geometry"/>
         </mxCell>
 
@@ -131,11 +131,55 @@
         <mxCell id="e_c15_ring" value="admin API (off data path)" style="endArrow=classic;html=1;fontSize=10;dashed=1;" edge="1" parent="1" source="c15" target="nD">
           <mxGeometry relative="1" as="geometry"/>
         </mxCell>
-        <mxCell id="e_metrics" value="metrics / health (read-only)" style="endArrow=classic;html=1;fontSize=10;dashed=1;exitX=0;exitY=0.5;entryX=1;entryY=0.5;" edge="1" parent="1" source="agent" target="console">
+        <mxCell id="obs" value="Observability layer (separate hosts)" style="swimlane;whiteSpace=wrap;html=1;startSize=24;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+          <mxGeometry x="620" y="720" width="560" height="200" as="geometry"/>
+        </mxCell>
+        <mxCell id="otelcol" value="OTel Collector&lt;br&gt;&lt;font style=&quot;font-size:10px&quot;&gt;agent per host + gateway&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;" vertex="1" parent="obs">
+          <mxGeometry x="20" y="40" width="160" height="55" as="geometry"/>
+        </mxCell>
+        <mxCell id="prom" value="Prometheus (HA)&lt;br&gt;&lt;font style=&quot;font-size:10px&quot;&gt;metrics · SLO rules&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;" vertex="1" parent="obs">
+          <mxGeometry x="210" y="40" width="150" height="55" as="geometry"/>
+        </mxCell>
+        <mxCell id="am" value="Alertmanager&lt;br&gt;&lt;font style=&quot;font-size:10px&quot;&gt;burn-rate alerts&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;" vertex="1" parent="obs">
+          <mxGeometry x="390" y="40" width="150" height="55" as="geometry"/>
+        </mxCell>
+        <mxCell id="tempoloki" value="Tempo (traces)&lt;br&gt;Loki (logs)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;" vertex="1" parent="obs">
+          <mxGeometry x="20" y="125" width="160" height="55" as="geometry"/>
+        </mxCell>
+        <mxCell id="grafana" value="Grafana&lt;br&gt;&lt;font style=&quot;font-size:10px&quot;&gt;dashboards&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;" vertex="1" parent="obs">
+          <mxGeometry x="210" y="125" width="150" height="55" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_otlp" value="OTLP" style="endArrow=classic;html=1;fontSize=10;exitX=0.1;exitY=1;entryX=0.3;entryY=0;" edge="1" parent="1" source="agent" target="otelcol">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_col_prom" value="metrics" style="endArrow=classic;html=1;fontSize=10;" edge="1" parent="obs" source="otelcol" target="prom">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_col_tl" value="traces, logs" style="endArrow=classic;html=1;fontSize=10;" edge="1" parent="obs" source="otelcol" target="tempoloki">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_prom_am" value="alerts" style="endArrow=classic;html=1;fontSize=10;" edge="1" parent="obs" source="prom" target="am">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_prom_graf" style="endArrow=classic;html=1;fontSize=10;" edge="1" parent="obs" source="prom" target="grafana">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_tl_graf" style="endArrow=classic;html=1;fontSize=10;" edge="1" parent="obs" source="tempoloki" target="grafana">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_graf_console" value="embedded dashboards, PromQL, trace links" style="endArrow=classic;html=1;fontSize=10;exitX=0.5;exitY=1;entryX=0.7;entryY=1;" edge="1" parent="1" source="grafana" target="console">
           <mxGeometry relative="1" as="geometry">
             <Array as="points">
-              <mxPoint x="600" y="585"/>
-              <mxPoint x="600" y="775"/>
+              <mxPoint x="905" y="945"/>
+              <mxPoint x="398" y="945"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_am_console" value="alerts to console / on-call" style="endArrow=classic;html=1;fontSize=10;dashed=1;exitX=0.5;exitY=1;entryX=0.3;entryY=1;" edge="1" parent="1" source="am" target="console">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1085" y="975"/>
+              <mxPoint x="182" y="975"/>
             </Array>
           </mxGeometry>
         </mxCell>

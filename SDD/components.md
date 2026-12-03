@@ -1,513 +1,308 @@
-# Dynamo Implementation: Components, Issues, SLIs and SLOs
+# Amazon Dynamo: Implementation Design (Step 1)
 
-This document answers **Step 1, item 2** of the project. It is based on DeCandia et al., *Dynamo: Amazon's Highly Available Key-value Store* (SOSP 2007).
+Based on DeCandia et al., *Dynamo: Amazon's Highly Available Key-value Store* (SOSP 2007).
 
-| Item | What it asks | Where it is answered |
+| Step 1 item | Section |
+|---|---|
+| 1. Read the paper | [1. Design basis](#1-design-basis) |
+| 2. Components, issues (2.a), SLIs/SLOs (2.b), diagram (2.c) | [2. Components](#2-components) |
+| 3. Observability layer | [3. Observability](#3-observability) |
+| 4. Devil's advocate review | [4. Design review](#4-design-review) |
+| 5. Design in markdown, diagram as JPG and XML | This file, [`dynamo-architecture.jpg`](dynamo-architecture.jpg), [`dynamo-architecture.xml`](dynamo-architecture.xml) (editable source: [`dynamo-architecture.drawio`](dynamo-architecture.drawio)) |
+
+![Dynamo architecture](dynamo-architecture.jpg)
+
+---
+
+## 1. Design basis
+
+Dynamo is a decentralized key-value store that stays writable during failures. It chooses availability over consistency.
+
+| Goal | Mechanism |
+|---|---|
+| Always writable | Sloppy quorum and hinted handoff |
+| Incremental scaling | Consistent hashing with virtual nodes |
+| No master | Symmetric peers, gossip membership |
+| Tunable trade-offs | Per-instance N, R, W (typically 3, 2, 2) |
+| No lost updates | Vector clocks; conflicts returned to the client |
+| Replica convergence | Read repair and Merkle-tree anti-entropy |
+| Predictable latency | SLA at p99.9, not the mean |
+
+**API:** `get(key) -> (versions, context)` and `put(key, context, value)`.
+
+**Notation:** N = replicas per key, R / W = read / write quorum, Q = fixed ring partitions, T = partitions per node. SLOs are over a rolling 30 days.
+
+---
+
+## 2. Components
+
+Every storage node runs C2–C14 identically. C15 and C16 run in a separate admin service.
+
+| # | Component | Purpose |
 |---|---|---|
-| 2 | The components of a complete, working implementation | [Component list](#component-list) |
-| 2.a | What each component must address, especially replication & consistency and fault tolerance, plus a monitoring and control UI | The **Replication & consistency**, **Fault tolerance** and **Other issues** headings in each component. The UI is [C16](#c16-monitoring-and-control-ui-operator-console). |
-| 2.b | The SLIs and SLOs of each component | The **SLIs / SLOs** table in each component |
-| 2.c | System diagram (optional) | [`dynamo-architecture.drawio`](dynamo-architecture.drawio). Open it at https://app.diagrams.net/. |
+| C1 | Client library / router | `get`/`put` API; routes to a coordinator |
+| C2 | Request coordinator | Runs each request against the replicas |
+| C3 | Partitioning (ring) | Consistent hashing; preference lists |
+| C4 | Replication and quorum | Sends to N replicas, counts R/W, sloppy quorum |
+| C5 | Versioning | Vector clocks and conflict reconciliation |
+| C6 | Hinted handoff | Returns writes to a node that was briefly down |
+| C7 | Read repair | Fixes stale replicas found during reads |
+| C8 | Anti-entropy | Merkle-tree sync of replicas in the background |
+| C9 | Membership and gossip | Spreads membership and ring state |
+| C10 | Failure detection | Local view of which peers are reachable |
+| C11 | Bootstrap and rebalance | Moves partitions on join and leave |
+| C12 | Persistence engine | Durable local storage |
+| C13 | Admission control | Protects foreground latency from background work |
+| C14 | Transport | Async messaging between nodes and clients |
+| C15 | Admin control plane | Configuration and membership operations |
+| C16 | Monitoring and control UI | Operator console |
 
-**Notation.** `N` is the replication factor, `R` and `W` are the read and write quorum sizes (default 3, 2, 2), `Q` is the fixed number of ring partitions, and `T` is the number of partitions each node owns. SLOs are measured over a rolling 30-day window unless stated. Where the paper gives a number, such as the 300 ms p99.9 SLA, the SLO uses it.
-
----
-
-## Component list
-
-
-| # | Component | Purpose | Where it runs |
-|---|---|---|---|
-| C1 | Client library / request router | `get`/`put` API and routing to a coordinator | Client process or load balancer |
-| C2 | Request coordinator | Runs each read/write against the replicas | Every storage node |
-| C3 | Partitioning and placement (ring) | Consistent hashing with virtual nodes; preference lists | Every storage node |
-| C4 | Replication and quorum manager | Sends to N replicas and counts R/W (sloppy quorum) | Every storage node |
-| C5 | Versioning and conflict reconciliation | Vector clocks and sibling versions | Every node and the client library |
-| C6 | Hinted handoff | Returns writes to a node that was briefly down | Every storage node |
-| C7 | Read repair | Fixes stale replicas found during reads | Every storage node |
-| C8 | Anti-entropy (Merkle trees) | Background repair of permanent divergence | Every storage node |
-| C9 | Membership and gossip | Spreads membership and ring state | Every storage node and seed nodes |
-| C10 | Failure detection | Local decision on whether a peer is reachable | Every storage node |
-| C11 | Bootstrapping and rebalancing | Moves partitions when nodes join or leave | Every storage node |
-| C12 | Local persistence engine | Durable storage of values and vector clocks | Every storage node |
-| C13 | Admission control and throttling | Protects foreground latency from background work | Every storage node |
-| C14 | Messaging / transport layer | Asynchronous messaging between clients and nodes | Every node and client |
-| C15 | Configuration and admin control plane | N/R/W, membership operations, admin API | Admin service |
-| C16 | Monitoring and control UI | Operator console for health, consistency and control | Admin service |
-
----
-
-### C1. Client library / request router
-
-**Responsibilities**
-- Expose `get(key) -> (versions, context)`, `put(key, context, value)` and `delete` (a put of a tombstone).
-- Route each request either straight to a node in the key's preference list (partition-aware, using a ring cached for ~10 s) or through a load balancer to any node.
-- Pass the `context` from a `get` back unchanged in the following `put`, and let the application merge conflicting versions.
-
-**Replication & consistency**
-- The client sees a list of concurrent versions, never individual replicas.
-- Returning the context unchanged lets the coordinator know which versions a write supersedes.
-- Read-your-writes is not guaranteed. Sending the write to the node that served the last read approximates it.
-
-**Fault tolerance**
-- Timeouts and retries with exponential backoff and jitter.
-- A retried `put` is safe: a duplicate creates at most one extra sibling, which reconciliation removes.
-- A stale cached ring only causes a forward. The client refreshes the ring on a "not owner" reply or a failure.
-- No single load balancer is a single point of failure.
-
-**Other issues**
-- Scalability: spreads load so no coordinator is hot.
-- Performance: connection pooling.
-- Security: authenticates with a token.
-
-**SLIs / SLOs**
+### C1. Client library / router
+Exposes `get`, `put` and `delete` (a tombstone put). Routes directly to the key's preference list using a cached ring, or through a load balancer.
+- **Replication & consistency:** Returns all concurrent versions to the application, which merges them. Passes the context back unchanged on `put`. Read-your-writes is not guaranteed.
+- **Fault tolerance:** Timeouts and retries with backoff. Retries are safe because writes are versioned. A stale ring only causes a forward, after which the ring is refreshed.
+- **Other:** Connection pooling. Authentication with mTLS.
 
 | SLI | SLO |
 |---|---|
-| Client-observed `get`/`put` latency, p99.9 | < 300 ms |
-| Client-observed success rate (non-error, non-timeout) | ≥ 99.995 % |
-| Ring-cache age | p99 < 15 s |
-| Requests needing a forward hop (partition-aware mode) | < 1 % |
-
----
+| Client `get`/`put` latency, p99.9 | < 300 ms |
+| Client success rate | ≥ 99.995 % |
+| Ring-cache age, p99 | < 15 s |
 
 ### C2. Request coordinator
-
-**Responsibilities**
-- Run a per-request state machine: find the preference list (C3), send to the top N healthy nodes (C4, C10), wait for R or W replies, reconcile versions (C5), reply, then start read repair (C7).
-- On `put`, increment its own entry in the vector clock and write locally and to the replicas.
-- Any of the top N nodes may coordinate a write, preferably the one that answered the preceding read fastest.
-
-**Replication & consistency**
-- Enforces R and W.
-- Returns every causally unrelated version, so no update is lost.
-
-**Fault tolerance**
-- If the coordinator fails mid-request, the client times out and retries elsewhere. Replicas that already applied the write keep it, and repair completes it.
-- Per-replica timeouts; a slow replica is replaced by the next node in the extended preference list (C4).
-- Versioned writes make retries safe.
-
-**Other issues**
-- Concurrency: an event-driven, non-blocking state machine instead of one thread per request.
-- Performance: bounded thread and connection pools (C13).
-
-**SLIs / SLOs**
+Per request: look up the preference list, send to N healthy replicas, wait for R or W replies, reconcile, reply, then trigger read repair. On `put`, it increments its own vector-clock entry.
+- **Replication & consistency:** Enforces R and W. Never drops a concurrent version.
+- **Fault tolerance:** If the coordinator dies, the client retries elsewhere. A slow replica is replaced by the next healthy node.
+- **Other:** Event-driven and non-blocking, with bounded pools.
 
 | SLI | SLO |
 |---|---|
-| Coordinator latency for `get`/`put`, p99.9 | < 300 ms |
-| Coordinator latency, p50 | < 15 ms |
-| Successful responses / total | ≥ 99.995 % |
-| Requests that fail to reach R/W in time | < 0.01 % |
-| Requests forwarded because the node is not in the preference list | < 5 % |
+| Latency, p99.9 / p50 | < 300 ms / < 15 ms |
+| Requests that miss R/W in time | < 0.01 % |
 
----
-
-### C3. Partitioning and placement (ring)
-
-**Responsibilities**
-- Hash each key onto a ring.
-- Split the ring into `Q` equal partitions; each node owns `T` of them in proportion to its capacity (the paper's strategy 3).
-- Build a key's preference list: walk clockwise and take the first N distinct physical nodes, spread across racks and data centers.
-
-**Replication & consistency**
-- Defines which N nodes hold a key, and so what a quorum is.
-- Nodes must eventually agree on the mapping. Temporary disagreement causes extra forwarding or a sloppy quorum, never data loss.
-
-**Fault tolerance**
-- Virtual nodes spread a failed node's load across many survivors.
-- Replicas span nodes, so losing one node leaves copies elsewhere.
-
-**Other issues**
-- Scalability: nodes can be added one at a time; larger nodes take more partitions.
-- Fixed partitions keep Merkle trees and partition transfers simple.
-
-**SLIs / SLOs**
+### C3. Partitioning (ring)
+MD5 places keys on a ring with Q equal partitions. Each node owns T partitions in proportion to its capacity. A key's preference list is the next N distinct physical nodes, spread across racks and data centers.
+- **Replication & consistency:** Defines which N nodes hold a key. Nodes may briefly disagree on the ring; this causes forwards or sloppy quorums, not data loss.
+- **Fault tolerance:** Virtual nodes spread a failed node's load. Replicas span data centers.
+- **Other:** Supports heterogeneous nodes and incremental scaling.
 
 | SLI | SLO |
 |---|---|
-| Load imbalance: max node request rate / mean | < 1.15 |
-| Storage imbalance: max node bytes / mean | < 1.2 |
-| Preference lists spanning ≥ 2 nodes | 100 % |
-| Time for a new ring version to reach all nodes | p99 < 30 s |
+| Request imbalance (max / mean per node) | < 1.15 |
+| Storage imbalance (max / mean per node) | < 1.2 |
 
----
-
-### C4. Replication and quorum manager (sloppy quorum)
-
-**Responsibilities**
-- Send each read and write to the first N healthy nodes of the key's extended preference list. If a home node is down, use the next healthy node.
-- Count acknowledgments against R and W.
-- Durable-writer option: one of the N writes goes straight to disk; the others may be buffered (C12).
-
-**Replication & consistency**
-- `R + W > N` gives overlapping quorums when there are no failures. Sloppy quorum gives that up during failures to stay available, so the result is eventual consistency.
-- Tunable per instance: (3, 2, 2) is typical; (3, 1, 3) favors reads; (3, 3, 1) favors writes.
-- Writes go to all N targets; the reply waits only for W.
-
-**Fault tolerance**
-- Survives N − W replica failures for writes and N − R for reads.
-- Writes still succeed if all N home replicas are unreachable, as long as enough fallback nodes are healthy.
-
-**Other issues**
-- Performance: latency is set by the R-th or W-th fastest reply, hiding one slow replica. Requests to replicas go out in parallel.
-
-**SLIs / SLOs**
+### C4. Replication and quorum
+Sends each request to the first N healthy nodes of an extended preference list. A healthy fallback node stands in for a down one (sloppy quorum).
+- **Replication & consistency:** `R + W > N` gives overlapping quorums only when nothing fails. Under failure the result is eventual consistency.
+- **Fault tolerance:** Writes survive N − W replica failures and reads survive N − R.
+- **Other:** Latency is the W-th fastest reply, which hides one slow replica.
 
 | SLI | SLO |
 |---|---|
-| Writes acknowledged by ≥ W home (non-fallback) replicas | ≥ 99.9 % |
-| Writes that used a fallback node | < 0.5 % in steady state |
-| Reads served by a strict quorum of home replicas | ≥ 99.9 % |
-| Latency of the W-th fastest replica, p99.9 | < 200 ms |
+| Writes acknowledged by W home replicas | ≥ 99.9 % |
+| Writes that used a fallback node | < 0.5 % |
 
----
-
-### C5. Versioning and conflict reconciliation (vector clocks)
-
-**Responsibilities**
-- Attach a vector clock, a list of `(nodeId, counter)` entries, to every version.
-- Drop any version that another version descends from; keep and return all concurrent siblings.
-- Let the application (through C1) merge siblings, or apply a configured policy such as last-writer-wins.
-- Truncate the clock by dropping its oldest entry once it exceeds 10 entries.
-
-**Replication & consistency**
-- The core consistency mechanism: eventual consistency with causality tracking and no lost updates.
-- Deletes are tombstones kept until anti-entropy confirms every replica has them, so a stale replica cannot bring the value back.
-- Truncation can create false conflicts (extra siblings) but never loses data.
-
-**Fault tolerance**
-- Divergence after a failure or partition is detected and returned, not hidden.
-
-**Other issues**
-- Scalability: truncation bounds version metadata.
-- Concurrency: heavy concurrent writes to one key can multiply siblings; this is capped and alerted on.
-
-**SLIs / SLOs**
+### C5. Versioning (vector clocks)
+Each version carries a vector clock. Versions that another version descends from are dropped; concurrent siblings are kept. Clocks are truncated past 10 entries.
+- **Replication & consistency:** Tracks causality so no update is lost. Deletes are tombstones kept until every replica has them.
+- **Fault tolerance:** Divergence caused by failures is detected and returned, not hidden.
+- **Other:** Truncation bounds metadata but can create false conflicts.
 
 | SLI | SLO |
 |---|---|
-| Reads returning exactly one version | ≥ 99.9 % |
-| Reads returning ≥ 3 versions | < 0.01 % |
+| Reads that return a single version | ≥ 99.9 % |
 | Mean vector clock length | < 5 entries |
-| Vector clock truncations | < 0.001 % of writes |
-| Tombstones older than the GC grace period | 0 |
-
----
 
 ### C6. Hinted handoff
-
-**Responsibilities**
-- A fallback node that accepts a write for an unreachable node stores it in a separate "hinted" store, tagged with the intended owner.
-- When C10 reports the owner is back, it delivers the hints and deletes them once the owner acknowledges.
-
-**Replication & consistency**
-- Restores N replicas on the correct nodes after a transient failure.
-- Until delivery, a strict quorum of home nodes may miss the write; read repair and anti-entropy cover the gap.
-
-**Fault tolerance**
-- Handles transient failures and partitions.
-- Hints are stored on disk and survive a restart. If the hint holder fails permanently, anti-entropy (C8) recovers the data.
-
-**Other issues**
-- Scalability: the hint store has a size limit and a TTL. A node down past the TTL is treated as permanently failed and rebuilt by C11 and C8.
-- Performance: delivery is throttled (C13) so a recovering node is not swamped.
-
-**SLIs / SLOs**
+A fallback node stores a write for a down node in a hint store and delivers it once the node recovers.
+- **Replication & consistency:** Restores N replicas on the correct nodes.
+- **Fault tolerance:** Hints are on disk. If the hint holder dies, anti-entropy (C8) recovers the data.
+- **Other:** A TTL and size limit bound the hint store. Delivery is throttled by C13.
 
 | SLI | SLO |
 |---|---|
-| Hints held cluster-wide | 0 in steady state; drained within 10 min of a node returning |
-| Hint delivery after the owner recovers, p99 | < 5 min |
-| Hints expired without delivery | < 0.01 % |
-| Hint store disk usage per node | < 10 % of disk |
-
----
+| Hint backlog drained after recovery | < 10 min |
+| Hints expired undelivered | < 0.01 % |
 
 ### C7. Read repair
-
-**Responsibilities**
-- After a read, write the reconciled version (or merged sibling set) back to any replica that returned a stale version or nothing.
-- Run asynchronously after replying to the client, including on replies that arrive after R.
-
-**Replication & consistency**
-- Cheap convergence for keys that are read; hot keys converge quickly.
-
-**Fault tolerance**
-- Repairs replicas that missed writes during a short outage that hinted handoff did not cover.
-
-**Other issues**
-- Performance: off the client's critical path and rate-limited (C13).
-
-**SLIs / SLOs**
+After a read, the coordinator writes the reconciled version back to replicas that returned stale data.
+- **Replication & consistency:** Frequently read keys converge quickly.
+- **Fault tolerance:** Fixes writes that short outages caused replicas to miss.
+- **Other:** Asynchronous, so it adds no client latency. Rate-limited.
 
 | SLI | SLO |
 |---|---|
-| Reads that trigger a repair | < 1 % in steady state |
-| Read repair writes that succeed | ≥ 99.9 % |
-| Client latency added by read repair | 0 ms |
+| Reads that trigger a repair | < 1 % |
 
----
-
-### C8. Anti-entropy replica synchronization (Merkle trees)
-
-**Responsibilities**
-- Keep one Merkle tree per partition on each replica.
-- Periodically compare tree roots with the partition's other replicas, descend only into differing subtrees, and transfer only differing keys.
-- Rebuild a tree when partition ownership changes.
-
-**Replication & consistency**
-- Repairs permanent divergence: lost hints, nodes down past the hint TTL, disk corruption, and cold keys read repair never sees.
-- Guarantees all N replicas eventually converge.
-
-**Fault tolerance**
-- The final backstop for every other repair path.
-- Resumes per partition if a peer fails mid-sync.
-- Checksums detect disk corruption.
-
-**Other issues**
-- Performance: tree computation is expensive. Fixed partitions (C3) keep trees stable, and the work runs as a throttled background task (C13).
-
-**SLIs / SLOs**
+### C8. Anti-entropy (Merkle trees)
+Each replica keeps one Merkle tree per partition. Replicas compare trees and transfer only the keys that differ.
+- **Replication & consistency:** Repairs permanent divergence: lost hints, long outages, rarely read keys.
+- **Fault tolerance:** The final backstop for all other repair paths. Resumes per partition. Checksums catch disk corruption.
+- **Other:** Expensive, so it runs as a throttled background task.
 
 | SLI | SLO |
 |---|---|
-| Time since each partition's last full sync, p99 | < 24 h |
-| Partitions whose replica roots differ at sync time | < 0.1 % |
-| Keys repaired per day | Alert at 10× baseline |
-| Time to converge after a node returns from a long outage | < 1 h per 100 GB |
-
----
+| Time since a partition's last full sync, p99 | < 24 h |
+| Partitions out of sync at check time | < 0.1 % |
 
 ### C9. Membership and gossip
-
-**Responsibilities**
-- An administrator explicitly adds or removes nodes (through C15/C16). The change is stored as a persistent membership history.
-- Every second, each node gossips with a random peer and they merge membership and partition maps.
-- Seed nodes, known to all nodes, prevent two separate rings from forming.
-
-**Replication & consistency**
-- The membership view is itself an eventually consistent replicated structure with deterministic merging.
-- A node that is down stays in the ring. Only an explicit leave removes it, which avoids needless rebalancing.
-
-**Fault tolerance**
-- No central membership server.
-- Gossip converges in O(log n) rounds and tolerates lost messages and crashed nodes.
-- Several seed nodes are configured.
-
-**Other issues**
-- Scalability: gossip sends deltas or digests as the cluster grows.
-- Security: gossip messages are authenticated so a rogue node cannot change the ring.
-
-**SLIs / SLOs**
+Admins add and remove nodes explicitly. Each node gossips with a random peer every second. Seed nodes prevent split rings.
+- **Replication & consistency:** Membership is itself eventually consistent. A down node stays in the ring until an admin removes it.
+- **Fault tolerance:** No central server. Gossip converges in O(log n) rounds.
+- **Other:** Gossip messages are authenticated. Payloads are deltas.
 
 | SLI | SLO |
 |---|---|
-| Time for all nodes to agree after a join/leave | p99 < 30 s |
-| Nodes whose view disagrees with the majority | 0 for > 60 s |
-| Gossip rounds that succeed | ≥ 99 % |
-| Gossip bandwidth per node | < 1 % of NIC capacity |
-
----
+| All nodes agree after a join/leave, p99 | < 30 s |
 
 ### C10. Failure detection
-
-**Responsibilities**
-- Each node decides locally whether a peer is reachable, from timeouts and failures on real traffic, with gossip heartbeats for idle peers.
-- Marks unresponsive peers down and probes them periodically for recovery.
-- Feeds C4 (which replicas are healthy) and C6 (when to deliver hints).
-
-**Replication & consistency**
-- Decides when the sloppy quorum is used. A false "down" sends writes to fallback nodes but does not break consistency.
-
-**Fault tolerance**
-- Tells slow nodes from crashed ones with adaptive (φ-accrual style) timeouts.
-- Handles asymmetric partitions because each node decides from its own view; no global agreement is needed.
-
-**Other issues**
-- Performance: the timeout trades waiting on dead nodes against false positives that cause churn.
-
-**SLIs / SLOs**
+Each node decides locally, from timeouts on real traffic, whether a peer is up, and probes down peers until they recover.
+- **Replication & consistency:** Decides when the sloppy quorum is used.
+- **Fault tolerance:** Adaptive (φ-accrual) timeouts tell slow nodes from dead ones. No global agreement is needed.
+- **Other:** The timeout trades latency against false positives.
 
 | SLI | SLO |
 |---|---|
-| Time to detect a crashed peer | p99 < 5 s |
+| Time to detect a crashed peer, p99 | < 5 s |
 | False "down" marks | < 1 per node per day |
-| Time to detect recovery | p99 < 10 s |
 
----
-
-### C11. Bootstrapping, rebalancing and data transfer
-
-**Responsibilities**
-- On an explicit join, assign the new node `T` partitions and stream them from their current owners. A leave moves them back out.
-- The sender confirms each transfer before dropping its copy.
-- Under strategy 3, each partition moves as a single file.
-
-**Replication & consistency**
-- During a transfer, old and new owners both accept writes; vector clocks reconcile them.
-- The replica count never falls below N: a source keeps its data until the destination acknowledges.
-
-**Fault tolerance**
-- An interrupted transfer resumes per partition.
-- After a permanent failure, an admin removes the node and its partitions are rebuilt from surviving replicas.
-
-**Other issues**
-- Scalability: several nodes can join at once, each pulling from a limited number of owners.
-- Performance: transfer bandwidth is throttled (C13) so foreground SLOs hold.
-
-**SLIs / SLOs**
+### C11. Bootstrap and rebalance
+On a join, existing owners stream partitions to the new node. A leave reverses this. The source keeps its copy until the destination confirms.
+- **Replication & consistency:** Both owners accept writes during a transfer; vector clocks reconcile them. Never fewer than N copies.
+- **Fault tolerance:** Interrupted transfers resume per partition. After a permanent failure, an admin removes the node and its partitions are rebuilt.
+- **Other:** Bandwidth is throttled by C13.
 
 | SLI | SLO |
 |---|---|
-| Time to bootstrap a new node | < 1 h per 100 GB |
-| Time to restore N replicas after a permanent node removal | < 4 h |
-| Foreground p99.9 latency during a rebalance | < 300 ms |
+| Bootstrap time | < 1 h per 100 GB |
 | Keys lost during a transfer | 0 |
 
----
-
-### C12. Local persistence engine
-
-**Responsibilities**
-- Pluggable storage backend behind a narrow interface: get, put, delete, and scan by partition.
-- Optional in-memory write buffer flushed by a background writer; reads check the buffer first.
-- Store data, hints (C6) and Merkle trees (C8) separately; back up whole partitions.
-
-**Replication & consistency**
-- Each value and its vector clock are written atomically.
-- "Acknowledged" means on disk, or in the buffer with one durable replica (C4), depending on the durability mode.
-
-**Fault tolerance**
-- Crash recovery from a write-ahead log or a backend that syncs writes.
-- A crash loses at most that node's unflushed buffer, which the durable writer covers.
-- Checksums detect corrupted values, which C8 repairs from replicas.
-
-**Other issues**
-- Performance: disk I/O drives tail latency; write buffering cut the paper's p99.9 by about 5×.
-- Compaction and tombstone garbage collection.
-
-**SLIs / SLOs**
+### C12. Persistence engine
+A pluggable local store (get, put, delete, scan by partition) with separate stores for data, hints and Merkle trees.
+- **Replication & consistency:** Each value and its vector clock are written atomically.
+- **Fault tolerance:** A write-ahead log handles crash recovery. Checksums detect corruption, which C8 repairs.
+- **Other:** Disk I/O drives tail latency. Compaction removes old tombstones.
 
 | SLI | SLO |
 |---|---|
-| Local read latency, p99.9 | < 50 ms |
-| Local write latency, p99.9 (durable mode) | < 100 ms |
-| Write-buffer flush lag | p99 < 1 s |
-| Acknowledged durable writes lost | 0 |
-| Disk utilization | < 80 % (alert at 70 %) |
+| Local read / write latency, p99.9 | < 50 ms / < 100 ms |
+| Acknowledged writes lost | 0 |
 
----
-
-### C13. Admission control and background-task throttling
-
-**Responsibilities**
-- Monitor foreground latency, such as disk-operation latency and lock waits.
-- Give background tasks (anti-entropy, hint delivery, rebalancing, read repair, backups) time slices only while the foreground is healthy.
-- Shed or queue load when the node is overloaded.
-
-**Replication & consistency**
-- Background tasks restore consistency, so they are guaranteed a minimum share even under load.
-
-**Fault tolerance**
-- Prevents cascading failure, such as a recovering node swamped by hints and rebalancing.
-- Rejects early with "retry elsewhere" so the coordinator moves on to another replica.
-
-**Other issues**
-- Performance: a feedback controller sets the background share from measured foreground latency.
-
-**SLIs / SLOs**
+### C13. Admission control
+Gives background tasks (C6, C7, C8, C11) time slices only while foreground latency is healthy, and sheds load when the node is overloaded.
+- **Replication & consistency:** Background repair keeps a guaranteed minimum share so divergence cannot grow without bound.
+- **Fault tolerance:** Prevents cascading overload, such as a recovering node flooded by hints.
+- **Other:** A feedback controller driven by measured latency.
 
 | SLI | SLO |
 |---|---|
-| Foreground p99.9 latency while background tasks run | < 300 ms |
-| Background-task share when there is a backlog | ≥ 10 % of time slices |
+| Foreground p99.9 while background work runs | < 300 ms |
 | Requests shed | < 0.1 % |
 
----
-
-### C14. Messaging / transport layer
-
-**Responsibilities**
-- Asynchronous, non-blocking request/response messaging between clients and nodes and between nodes.
-- Framing, serialization, connection pooling, per-request timeouts and correlation IDs.
-
-**Replication & consistency**
-- Carries vector clocks and contexts intact.
-- Does not assume ordered or exactly-once delivery; the layers above are idempotent.
-
-**Fault tolerance**
-- Retries are safe because writes are versioned.
-- Reports broken connections to C10.
-
-**Other issues**
-- Security: mTLS between nodes and from clients.
-- Performance: backpressure and bounded buffers.
-
-**SLIs / SLOs**
+### C14. Transport
+Asynchronous, non-blocking messaging with framing, timeouts and correlation IDs.
+- **Replication & consistency:** Carries vector clocks intact. Assumes no ordering or exactly-once delivery.
+- **Fault tolerance:** Reports broken connections to C10.
+- **Other:** mTLS everywhere, with backpressure.
 
 | SLI | SLO |
 |---|---|
-| Inter-node round-trip time, same data center, p99 | < 5 ms |
-| Message send failures, excluding peers marked down | < 0.01 % |
-| Connection pool exhaustion events | 0 |
+| Intra-data-center RTT, p99 | < 5 ms |
 
----
-
-### C15. Configuration and administrative control plane
-
-**Responsibilities**
-- Hold the instance configuration: N, R, W, durability mode, reconciliation policy, Q and T, timeouts, hint TTL and throttling limits.
-- Run explicit membership operations (add, remove, decommission), backup/restore and rolling upgrades.
-- Expose an authenticated admin API, which C16 calls. Validate changes first, for example warning when R + W ≤ N.
-
-**Replication & consistency**
-- Configuration is versioned and replicated; every node eventually runs the same version.
-- Changing N requires a data migration, carried out by C11.
-
-**Fault tolerance**
-- Not on the data path: if it is down, reads and writes still work and only admin changes wait.
-- The admin service itself is replicated.
-
-**Other issues**
-- Security: role-based access control and an audit log of every admin action.
-- A dry-run mode for risky operations.
-
-**SLIs / SLOs**
+### C15. Admin control plane
+Holds the configuration (N, R, W, Q, T, timeouts, TTLs, throttles) and runs join, leave and decommission. Validates changes, for example warning when R + W ≤ N.
+- **Replication & consistency:** Configuration is versioned and gossiped to every node.
+- **Fault tolerance:** Off the data path: if it is down, reads and writes continue.
+- **Other:** Role-based access, an audit log, and dry runs.
 
 | SLI | SLO |
 |---|---|
 | Admin API availability | ≥ 99.9 % |
-| Time for a config change to reach all nodes | p99 < 60 s |
-| Invalid admin operations that are applied | 0 |
+| Config change reaches all nodes, p99 | < 60 s |
 
----
-
-### C16. Monitoring and control UI (operator console)
-
-**Responsibilities**
-- **Cluster view**: ring with partition ownership; node status (up, suspected down, decommissioned) as seen by each peer; data center and rack layout.
-- **Health view**, per instance and per node: `get`/`put` latency (p50, p99, p99.9), success rate and SLO error-budget burn.
-- **Consistency view**: sloppy-quorum usage, hint backlog, read-repair rate, anti-entropy lag and sibling rate.
-- **Capacity view**: storage and request imbalance, disk usage and growth.
-- **Control actions**, all through C15 and audited: add or remove a node, change T, tune N/R/W with warnings, pause or throttle background tasks, trigger anti-entropy for a partition, drain a node.
-- **Alerts**: SLO burn, membership disagreement, a hint backlog that is not draining, a disk near full, and a partition below N replicas.
-
-**Replication & consistency**
-- Shows divergence between nodes' views, of membership and of each partition's Merkle roots, instead of assuming one truth.
-
-**Fault tolerance**
-- Reads from a separate monitoring store, so it keeps working while the cluster is degraded and shows unreachable nodes as such.
-- Losing the console never affects the data plane.
-
-**Other issues**
-- Security: read-only operator and administrator roles; destructive actions need confirmation.
-
-**SLIs / SLOs**
+### C16. Monitoring and control UI
+The operator console. Its data comes from the observability stack in section 3.
+- **Views:**
+  - Ring and node status as each peer sees it
+  - Latency and SLO burn
+  - Consistency: sloppy quorum use, hints, repairs, siblings, sync lag
+  - Capacity
+- **Control actions** (through C15, audited): add or remove a node, change T, tune N/R/W, throttle background work, trigger anti-entropy, drain a node.
+- **Replication & consistency:** Shows where nodes' views disagree instead of assuming one truth.
+- **Fault tolerance:** Reads from the separate monitoring stack, so it keeps working while the cluster is degraded. Its loss never affects the data plane.
+- **Other:** Read-only and admin roles. Destructive actions require confirmation.
 
 | SLI | SLO |
 |---|---|
 | Console availability | ≥ 99.9 % |
-| Age of the newest displayed metric | p99 < 30 s |
-| Time from an SLO breach to an alert | < 2 min |
-| Control actions without an audit record | 0 |
+| Metric freshness, p99 | < 30 s |
+| SLO breach to alert | < 2 min |
+
+---
+
+## 3. Observability
+
+### Roles
+- **OpenTelemetry (OTel)** instruments the code. It produces metrics, traces and logs in one format (OTLP) with shared context, such as trace IDs.
+- **Prometheus** stores the metrics as time series, evaluates SLO rules, and sends alerts to Alertmanager.
+- **Grafana** shows dashboards over Prometheus (metrics), Tempo (traces) and Loki (logs).
+
+### Pipeline
+```
+Each node (OTel SDK) --OTLP--> OTel Collector --> Prometheus --> Alertmanager --> on-call / C16
+                                             \--> Tempo (traces), Loki (logs)
+Prometheus + Tempo + Loki --> Grafana --> embedded in C16
+```
+- Each node and client runs the OTel SDK and sends to a Collector agent on its host. The agent batches, adds labels (node, rack, data center, instance) and forwards to a gateway Collector.
+- Prometheus runs as an HA pair, with long-term storage in Thanos or Mimir.
+- The monitoring stack runs on separate machines from the cluster, so a cluster outage does not take out its own monitoring.
+
+### What is instrumented
+| Signal | Content |
+|---|---|
+| Metrics | Request rate, errors and latency histograms per operation (`dynamo_request_duration_seconds{op}`). One metric per component SLI: fallback writes, hint backlog, read repairs, versions per read, Merkle sync lag, gossip convergence, peer up/down as seen by each node, disk and imbalance. |
+| Traces | One trace per `get`/`put`: client → coordinator → each replica → storage. Shows which replica caused tail latency. Sample all errors and slow requests, plus 1 % of the rest. |
+| Logs | Structured JSON carrying the trace ID, so a slow trace links to its logs. Membership changes and admin actions are logged as events. |
+
+No per-key labels are used: they would explode metric cardinality.
+
+### SLOs and alerts
+- Prometheus recording rules compute each SLI from section 2.
+- Alerts use multi-window burn rates. A fast burn (1 h) pages; a slow burn (6 h) opens a ticket.
+- Consistency alerts include a hint backlog that is not draining, a partition below N replicas, and nodes disagreeing on membership.
+
+### Integration with the control console (C16)
+- C16 embeds Grafana panels for its latency, consistency and capacity views, and queries Prometheus directly for its own tables, such as node status.
+- Alertmanager sends alerts to C16, so the console shows the alert beside the control action that fixes it.
+- From a slow request in C16, an operator can open its trace in Tempo and the matching logs in Loki.
+- Each C16 control action is written to the audit log and to Grafana as an annotation, so its effect can be seen on the graphs.
+- Data flow is one-way: monitoring only reads from the cluster. Every change goes through C15.
+
+---
+
+## 4. Design review
+
+### What could break
+| Risk | Why it breaks | Mitigation |
+|---|---|---|
+| Stale reads | A sloppy quorum may not overlap the previous write, so a client may miss its own write. | Document that reads are eventually consistent. Send the write to the node that served the read. |
+| Lost updates under last-writer-wins | Last-writer-wins depends on clocks; skew silently drops writes. | Default to vector clocks with application merge. Monitor clock skew. |
+| Deleted data returns | A node that was down past the tombstone grace period brings old values back. | Do not let a node rejoin after the grace period without a full anti-entropy sync. |
+| Correlated failures | N copies in the same rack or zone fail together, and a hint holder can fail before delivery. | Spread replicas across racks and zones (C3). Alert when a partition has fewer than N copies. |
+| Retry storms | A GC pause causes false "down" marks, which bring a burst of hints, overload and more false marks. | Adaptive timeouts. C13 throttling. Retry budgets in C1. |
+| Hot key | One very popular key overloads its N nodes; hashing does not spread it. | Detect hot keys. Cache them in the client. Shed load on overloaded nodes. |
+| Too many siblings | Many concurrent writers on one key, such as a shared cart, produce many versions. | Cap siblings and alert. Use merge-friendly data types (CRDTs). |
+| Split ring | Misconfigured seed nodes lead to two rings that never meet. | At least two seeds per data center. Alert when nodes disagree on membership. |
+| Rebalance hurts latency | Large partition transfers and Merkle rebuilds compete with client requests. | Fixed partitions. Throttling. Run during low traffic. |
+| Cross-data-center latency | When a preference list spans data centers, W = 2 waits on the WAN. | Choose local replicas first for the quorum; replicate to the remote data center asynchronously. |
+| Config mistakes | Lowering W, or a bad N change, reduces durability. | Validation, dry runs and audit (C15). |
+| Monitoring overload | High-cardinality labels or a full trace pipeline slow the nodes. | No per-key labels. Sampling. A bounded Collector queue that drops data rather than block. |
+| Bad or malicious node | The paper assumes a trusted environment, so a compromised node can corrupt the ring or data. | mTLS, authenticated gossip and checksums. Byzantine faults remain out of scope. |
+
+### What we did not consider
+- **Features Dynamo lacks:** transactions, range queries and secondary indexes. Applications must build these themselves.
+- **Point-in-time backup and restore,** for example after an application bug writes bad data to every replica.
+- **Compliance:** guaranteed deletion (GDPR), data residency and encryption at rest.
+- **Multi-tenancy:** isolating noisy instances and allocating cost.
+- **Upgrades:** rolling upgrades with changes to the wire format or vector-clock format.
+- **Testing:** verifying correctness needs Jepsen-style fault injection (partitions, clock skew, disk faults), not just unit tests.
