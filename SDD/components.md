@@ -30,7 +30,7 @@ Every storage node runs C2–C14 identically. C15 and C16 run in a separate admi
 Exposes `get`, `put` and `delete` (a tombstone put). Routes directly to the key's preference list using a cached ring, or through a load balancer.
 - **Replication & consistency:** Returns all concurrent versions to the application, which merges them. Passes the context back unchanged on `put`. Read-your-writes is not guaranteed.
 - **Fault tolerance:** Timeouts and retries with backoff. Retries are safe because writes are versioned. A stale ring only causes a forward, after which the ring is refreshed.
-- **Other:** Connection pooling. Authentication with mTLS.
+- **Other:** Connection pooling. Authentication.
 
 | SLI | SLO |
 |---|---|
@@ -50,7 +50,7 @@ Per request: look up the preference list, send to N healthy replicas, wait for R
 | Requests that miss R/W in time | < 0.01 % |
 
 ### C3. Partitioning (ring)
-MD5 places keys on a ring with Q equal partitions. Each node owns T partitions in proportion to its capacity. A key's preference list is the next N distinct physical nodes, spread across racks and data centers.
+Hashing places keys on a ring with Q equal partitions. Each node owns T partitions in proportion to its capacity. A key's preference list is the next N distinct physical nodes, spread across racks and data centers.
 - **Replication & consistency:** Defines which N nodes hold a key. Nodes may briefly disagree on the ring; this causes forwards or sloppy quorums, not data loss.
 - **Fault tolerance:** Virtual nodes spread a failed node's load. Replicas span data centers.
 - **Other:** Supports heterogeneous nodes and incremental scaling.
