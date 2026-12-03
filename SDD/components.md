@@ -15,7 +15,6 @@ This document answers **Step 1, item 2** of the project. It is based on DeCandia
 
 ## Component list
 
-Every storage node runs C2 through C14. No node is special.
 
 | # | Component | Purpose | Where it runs |
 |---|---|---|---|
@@ -59,7 +58,7 @@ Every storage node runs C2 through C14. No node is special.
 **Other issues**
 - Scalability: spreads load so no coordinator is hot.
 - Performance: connection pooling.
-- Security: authenticates with mTLS or a token.
+- Security: authenticates with a token.
 
 **SLIs / SLOs**
 
@@ -107,7 +106,7 @@ Every storage node runs C2 through C14. No node is special.
 ### C3. Partitioning and placement (ring)
 
 **Responsibilities**
-- Hash each key with MD5 onto a 128-bit ring.
+- Hash each key onto a ring.
 - Split the ring into `Q` equal partitions; each node owns `T` of them in proportion to its capacity (the paper's strategy 3).
 - Build a key's preference list: walk clockwise and take the first N distinct physical nodes, spread across racks and data centers.
 
@@ -117,7 +116,7 @@ Every storage node runs C2 through C14. No node is special.
 
 **Fault tolerance**
 - Virtual nodes spread a failed node's load across many survivors.
-- Replicas span data centers, so losing one data center leaves copies elsewhere.
+- Replicas span nodes, so losing one node leaves copies elsewhere.
 
 **Other issues**
 - Scalability: nodes can be added one at a time; larger nodes take more partitions.
@@ -129,7 +128,7 @@ Every storage node runs C2 through C14. No node is special.
 |---|---|
 | Load imbalance: max node request rate / mean | < 1.15 |
 | Storage imbalance: max node bytes / mean | < 1.2 |
-| Preference lists spanning ≥ 2 data centers (multi-DC deployments) | 100 % |
+| Preference lists spanning ≥ 2 nodes | 100 % |
 | Time for a new ring version to reach all nodes | p99 < 30 s |
 
 ---
