@@ -1,25 +1,9 @@
 # Amazon Dynamo: Implementation Design (Step 1)
-## 1. Design basis
-
-Dynamo is a decentralized key-value store that stays writable during failures. It chooses availability over consistency.
-
-| Goal | Mechanism |
-|---|---|
-| Always writable | Sloppy quorum and hinted handoff |
-| Incremental scaling | Consistent hashing with virtual nodes |
-| No master | Symmetric peers, gossip membership |
-| Tunable trade-offs | Per-instance N, R, W (typically 3, 2, 2) |
-| No lost updates | Vector clocks; conflicts returned to the client |
-| Replica convergence | Read repair and Merkle-tree anti-entropy |
-| Predictable latency | SLA at p99.9, not the mean |
-
 **API:** `get(key) -> (versions, context)` and `put(key, context, value)`.
 
 **Notation:** N = replicas per key, R / W = read / write quorum, Q = fixed ring partitions, T = partitions per node. SLOs are over a rolling 30 days.
 
----
-
-## 2. Components
+## Components
 
 Every storage node runs C2–C14 identically. C15 and C16 run in a separate admin service.
 
@@ -225,7 +209,7 @@ The operator console. Its data comes from the observability stack in section 3.
 
 ---
 
-## 3. Observability
+## Observability
 
 ### Roles
 - **OpenTelemetry (OTel)** instruments the code. It produces metrics, traces and logs in one format (OTLP) with shared context, such as trace IDs.
@@ -265,7 +249,7 @@ No per-key labels are used: they would explode metric cardinality.
 
 ---
 
-## 4. Design review
+## Design review
 
 ### What could break
 | Risk | Why it breaks | Mitigation |
