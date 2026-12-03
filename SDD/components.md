@@ -1,19 +1,4 @@
 # Amazon Dynamo: Implementation Design (Step 1)
-
-Based on DeCandia et al., *Dynamo: Amazon's Highly Available Key-value Store* (SOSP 2007).
-
-| Step 1 item | Section |
-|---|---|
-| 1. Read the paper | [1. Design basis](#1-design-basis) |
-| 2. Components, issues (2.a), SLIs/SLOs (2.b), diagram (2.c) | [2. Components](#2-components) |
-| 3. Observability layer | [3. Observability](#3-observability) |
-| 4. Devil's advocate review | [4. Design review](#4-design-review) |
-| 5. Design in markdown, diagram as JPG and XML | This file, [`dynamo-architecture.jpg`](dynamo-architecture.jpg), [`dynamo-architecture.xml`](dynamo-architecture.xml) (editable source: [`dynamo-architecture.drawio`](dynamo-architecture.drawio)) |
-
-![Dynamo architecture](dynamo-architecture.jpg)
-
----
-
 ## 1. Design basis
 
 Dynamo is a decentralized key-value store that stays writable during failures. It chooses availability over consistency.
