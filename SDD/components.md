@@ -122,7 +122,7 @@ Admins add and remove nodes explicitly. Each node gossips with a random peer eve
 ### C10. Failure detection
 Each node decides locally, from timeouts on real traffic, whether a peer is up, and probes down peers until they recover.
 - **Replication & consistency:** Decides when the sloppy quorum is used.
-- **Fault tolerance:** Adaptive (φ-accrual) timeouts tell slow nodes from dead ones. No global agreement is needed.
+- **Fault tolerance:** Adaptive timeouts tell slow nodes from dead ones. No global agreement is needed.
 - **Other:** The timeout trades latency against false positives.
 
 | SLI | SLO |
@@ -134,7 +134,6 @@ Each node decides locally, from timeouts on real traffic, whether a peer is up, 
 On a join, existing owners stream partitions to the new node. A leave reverses this. The source keeps its copy until the destination confirms.
 - **Replication & consistency:** Both owners accept writes during a transfer; vector clocks reconcile them. Never fewer than N copies.
 - **Fault tolerance:** Interrupted transfers resume per partition. After a permanent failure, an admin removes the node and its partitions are rebuilt.
-- **Other:** Bandwidth is throttled by C13.
 
 | SLI | SLO |
 |---|---|
