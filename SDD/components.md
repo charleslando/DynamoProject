@@ -104,7 +104,6 @@ After a read, the coordinator writes the reconciled version back to replicas tha
 Each replica keeps one Merkle tree per partition. Replicas compare trees and transfer only the keys that differ.
 - **Replication & consistency:** Repairs permanent divergence: lost hints, long outages, rarely read keys.
 - **Fault tolerance:** The final backstop for all other repair paths. Resumes per partition. Checksums catch disk corruption.
-- **Other:** Expensive, so it runs as a throttled background task.
 
 | SLI | SLO |
 |---|---|
