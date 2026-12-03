@@ -83,8 +83,7 @@ Each version carries a vector clock. Versions that another version descends from
 ### C6. Hinted handoff
 A fallback node stores a write for a down node in a hint store and delivers it once the node recovers.
 - **Replication & consistency:** Restores N replicas on the correct nodes.
-- **Fault tolerance:** Hints are on disk. If the hint holder dies, anti-entropy (C8) recovers the data.
-- **Other:** A TTL and size limit bound the hint store. Delivery is throttled by C13.
+- **Fault tolerance:** Hints are on disk. If the hint holder dies, the data can be recovered.
 
 | SLI | SLO |
 |---|---|
@@ -101,7 +100,7 @@ After a read, the coordinator writes the reconciled version back to replicas tha
 |---|---|
 | Reads that trigger a repair | < 1 % |
 
-### C8. Anti-entropy (Merkle trees)
+### C8. Merkle trees
 Each replica keeps one Merkle tree per partition. Replicas compare trees and transfer only the keys that differ.
 - **Replication & consistency:** Repairs permanent divergence: lost hints, long outages, rarely read keys.
 - **Fault tolerance:** The final backstop for all other repair paths. Resumes per partition. Checksums catch disk corruption.
