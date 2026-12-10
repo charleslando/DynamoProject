@@ -162,9 +162,8 @@ Gives background tasks (C6, C7, C8, C11) time slices only while foreground laten
 
 ### C14. Transport
 Asynchronous, non-blocking messaging with framing, timeouts and correlation IDs.
-- **Replication & consistency:** Carries vector clocks intact. Assumes no ordering or exactly-once delivery.
+- **Replication & consistency:** Carries vector clocks intact. Assumes no ordering and/or exactly-once delivery.
 - **Fault tolerance:** Reports broken connections to C10.
-- **Other:** mTLS everywhere, with backpressure.
 
 | SLI | SLO |
 |---|---|
@@ -225,7 +224,6 @@ Prometheus + Tempo + Loki --> Grafana --> embedded in C16
 | Traces | One trace per `get`/`put`: client → coordinator → each replica → storage. Shows which replica caused tail latency. Sample all errors and slow requests, plus 1 % of the rest. |
 | Logs | Structured JSON carrying the trace ID, so a slow trace links to its logs. Membership changes and admin actions are logged as events. |
 
-No per-key labels are used: they would explode metric cardinality.
 
 ### SLOs and alerts
 - Prometheus recording rules compute each SLI from section 2.
