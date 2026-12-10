@@ -120,10 +120,9 @@ Admins add and remove nodes explicitly. Each node gossips with a random peer eve
 | All nodes agree after a join/leave, p99 | < 30 s |
 
 ### C10. Failure detection
-Each node decides locally, from timeouts on real traffic, whether a peer is up, and probes down peers until they recover.
+Each node decides from timeouts on real traffic whether a peer is up, and probes down peers until they recover.
 - **Replication & consistency:** Decides when the sloppy quorum is used.
 - **Fault tolerance:** Adaptive timeouts tell slow nodes from dead ones. No global agreement is needed.
-- **Other:** The timeout trades latency against false positives.
 
 | SLI | SLO |
 |---|---|
@@ -144,7 +143,6 @@ On a join, existing owners stream partitions to the new node. A leave reverses t
 A pluggable local store (get, put, delete, scan by partition) with separate stores for data, hints and Merkle trees.
 - **Replication & consistency:** Each value and its vector clock are written atomically.
 - **Fault tolerance:** A write-ahead log handles crash recovery. Checksums detect corruption, which C8 repairs.
-- **Other:** Disk I/O drives tail latency. Compaction removes old tombstones.
 
 | SLI | SLO |
 |---|---|
