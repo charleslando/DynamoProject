@@ -244,24 +244,22 @@ Prometheus + Tempo + Loki --> Grafana --> embedded in C16
 ### What could break
 | Risk | Why it breaks | Mitigation |
 |---|---|---|
-| Stale reads | A sloppy quorum may not overlap the previous write, so a client may miss its own write. | Document that reads are eventually consistent. Send the write to the node that served the read. |
+| Stale reads | A sloppy quorum (R+W <= N instead of R+W >= N) may not overlap the previous write, so a client may miss its own write. | Document that reads are eventually consistent. Send the write to the node that served the read. |
 | Lost updates under last-writer-wins | Last-writer-wins depends on clocks; skew silently drops writes. | Default to vector clocks with application merge. Monitor clock skew. |
-| Deleted data returns | A node that was down past the tombstone grace period brings old values back. | Do not let a node rejoin after the grace period without a full anti-entropy sync. |
+| Deleted data returns | A node that was down past the tombstone grace period brings old values back. | Do not let a node rejoin after the grace period without a full sync. |
 | Correlated failures | N copies in the same rack or zone fail together, and a hint holder can fail before delivery. | Spread replicas across racks and zones (C3). Alert when a partition has fewer than N copies. |
 | Retry storms | A GC pause causes false "down" marks, which bring a burst of hints, overload and more false marks. | Adaptive timeouts. C13 throttling. Retry budgets in C1. |
 | Hot key | One very popular key overloads its N nodes; hashing does not spread it. | Detect hot keys. Cache them in the client. Shed load on overloaded nodes. |
-| Too many siblings | Many concurrent writers on one key, such as a shared cart, produce many versions. | Cap siblings and alert. Use merge-friendly data types (CRDTs). |
-| Split ring | Misconfigured seed nodes lead to two rings that never meet. | At least two seeds per data center. Alert when nodes disagree on membership. |
+| Too many siblings | Many concurrent writers on one key, such as a shared cart, produce many versions. | Cap siblings and alert. Use merge-friendly data types. |
+| Split ring | Misconfigured seed nodes lead to two rings that never meet. | Alert when nodes disagree on membership. |
 | Rebalance hurts latency | Large partition transfers and Merkle rebuilds compete with client requests. | Fixed partitions. Throttling. Run during low traffic. |
 | Cross-data-center latency | When a preference list spans data centers, W = 2 waits on the WAN. | Choose local replicas first for the quorum; replicate to the remote data center asynchronously. |
 | Config mistakes | Lowering W, or a bad N change, reduces durability. | Validation, dry runs and audit (C15). |
-| Monitoring overload | High-cardinality labels or a full trace pipeline slow the nodes. | No per-key labels. Sampling. A bounded Collector queue that drops data rather than block. |
-| Bad or malicious node | The paper assumes a trusted environment, so a compromised node can corrupt the ring or data. | mTLS, authenticated gossip and checksums. Byzantine faults remain out of scope. |
+| Monitoring overload | High-cardinality labels or a full trace pipeline slow the nodes. | A bounded Collector queue that drops data rather than block. |
+| Bad or malicious node | The paper assumes a trusted environment, so a compromised node can corrupt the ring or data. | authenticated gossip and checksums throughout. |
 
 ### What we did not consider
-- **Features Dynamo lacks:** transactions, range queries and secondary indexes. Applications must build these themselves.
+- **Features Dynamo lacks:** transactions, range queries and secondary indexes.
 - **Point-in-time backup and restore,** for example after an application bug writes bad data to every replica.
-- **Compliance:** guaranteed deletion (GDPR), data residency and encryption at rest.
-- **Multi-tenancy:** isolating noisy instances and allocating cost.
-- **Upgrades:** rolling upgrades with changes to the wire format or vector-clock format.
-- **Testing:** verifying correctness needs Jepsen-style fault injection (partitions, clock skew, disk faults), not just unit tests.
+- **System Upgrades:** rolling upgrades with changes to the wire format or vector-clock format, etc.
+- **Testing:** verifying correctness needs more than simple unit tests, such as "Chaos Engineering."
